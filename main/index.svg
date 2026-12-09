@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<?xml-stylesheet href="style.css" type="text/css"?>
+<?xml-stylesheet href="style.css?v=2" type="text/css"?>
 <svg xmlns="http://www.w3.org/2000/svg"
      xmlns:xlink="http://www.w3.org/1999/xlink"
      width="100%" height="100%">
@@ -33,5 +33,5 @@
 
 <script href="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"
         xlink:href="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"/>
-<script href="viewer.js" xlink:href="viewer.js"/>
+<script href="viewer.js?v=2" xlink:href="viewer.js?v=2"/>
 </svg>
