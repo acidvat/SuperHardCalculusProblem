@@ -3,13 +3,13 @@
    Or set manually, or pass ?user=...&repo=...&ref=... in the URL. */
 const CONFIG = { user: "", repo: "", ref: "" };
 
-/* Shown at the bottom of the sidebar so you can tell which copy of viewer.js is running.
+/* Shown at the bottom of the Files panel so you can tell which copy of viewer.js is running.
    style.css carries the same number (--ver) and the viewer warns if the two don't match. */
-const VERSION = "v2";
-const VERSION_NOTE = "v2 · favicon + panic key";
+const VERSION = "v3";
+const VERSION_NOTE = "v3";
 
 const IMG = ["png","jpg","jpeg","gif","webp","svg","ico","bmp","avif"];
-const VIDEO = ["mp4","webm","ogv","mov"];
+const VIDEO = ["mp4","webm","ogv","mov","m4v"];
 const AUDIO = ["mp3","wav","ogg","m4a","flac"];
 const BINARY = ["zip","gz","tgz","tar","7z","rar","bz2","xz","exe","dll","so","dylib","bin","iso","dmg","apk","jar",
   "class","pyc","wasm","woff","woff2","ttf","otf","eot","doc","docx","xls","xlsx","ppt","pptx","psd","sqlite","db","mkv","avi"];
@@ -20,8 +20,7 @@ const MAX_TEXT = 1500000;
 const GRACE_MS = 600;   // how long to wait before showing the loading screen
 
 const $ = id => document.querySelector("#" + id);
-let repo = {}, files = [], currentPath = null, currentText = "", showSource = false, token = 0, blobUrl = null;
-let loadDone = false;
+let repo = {}, files = [], loadDone = false;
 
 /* Build XHTML elements (innerHTML is strict XML in SVG documents, so avoid it) */
 function h(tag, props = {}, ...kids) {
@@ -35,23 +34,79 @@ function h(tag, props = {}, ...kids) {
   kids.forEach(c => el.append(c));
   return el;
 }
-const setContent = (...nodes) => $("view").replaceChildren(...nodes);
 const msg = (text, error) => h("div", { class: "msg" + (error ? " error" : ""), text });
 const status = text => { const m = $("repoMeta"); if (m) m.textContent = text; };
+const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : n > 1024 ? Math.round(n / 1024) + " KB" : n + " B";
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
 /* Saved settings (title, favicon, panic key…). Wrapped in try/catch: storage can be blocked. */
 const Store = {
   get(k, d) { try { const v = localStorage.getItem("repo-viewer:" + k); return v ? JSON.parse(v) : d; } catch (_) { return d; } },
   set(k, v) { try { localStorage.setItem("repo-viewer:" + k, JSON.stringify(v)); } catch (_) {} }
 };
-/* Close every top-bar menu except one */
+
+/* IndexedDB key-value store for big things (your uploaded background image) */
+const KV = {
+  _db: null,
+  open() {
+    if (!this._db) this._db = new Promise((res, rej) => {
+      const r = indexedDB.open("repo-viewer-kv", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return this._db;
+  },
+  async get(k) { const db = await this.open(); return new Promise((res, rej) => { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
+  async set(k, v) { const db = await this.open(); return new Promise((res, rej) => { const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(v, k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); },
+  async del(k) { const db = await this.open(); return new Promise((res, rej) => { const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").delete(k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); }
+};
+
+/* Colour helpers for the theme */
+const hex2rgb = hx => { hx = String(hx).replace("#", ""); if (hx.length === 3) hx = hx.split("").map(c => c + c).join(""); const n = parseInt(hx, 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const rgb2hex = (r, g, b) => "#" + [r, g, b].map(v => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("");
+const mix = (a, b, t) => { const A = hex2rgb(a), B = hex2rgb(b); return rgb2hex(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t); };   // t=0 gives a, t=1 gives b
+const lum = hx => { const [r, g, b] = hex2rgb(hx); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };
+
+
+/* App icons (your images, shrunk to 64×64 and embedded so no extra files are needed) */
+const ICONS = {
+  cloak: "data:image/png;base64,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",
+  key: "data:image/png;base64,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",
+  gear: "data:image/png;base64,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",
+  file: "data:image/png;base64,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",
+  newtab: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAKFklEQVR42u2b+2/j1pXHP7z38iFRD0q2JMuSnzPjmTTNTh6bZJEWi/3TFyiKFrvttk222Uk8L78l2XpaEkmRFPcH0hq7mLYoRk6dcQjIIiTC9Pncc7/nwWMt3v9jzD0+BPf8+AnAfQeg3v1XaKBpIGV6LtLz9xaABiI1WsjEYE2AVMlnaO85AE0DpScvKwtCB5FCSPkszt8bAJoGUgelwDBBmcmKK5V4Adob42+e/MgBaFeufmW4DoaVvAuZrrz2ozL4HwQgklW2bDCzieFS/uiN/vsAtFTNzQzoRgLgatU13hvj3w7gynipQDcTALqRqv37Y/jfACBShbchc23l700mKMSbECf1H1VIe3cAV8mNVKCMayp/H1LhK+MNK3lJyX04xE0AIjFeN5Z+oziO/+Hrr14/gAekyi9UGuv1pRsfxzHz+ZwoigjDiDAMmaefJ/mWhhACXSmElKjUA7Vb3oJqIXxSByuTqr5YmuGaphHHMVEUMRyO6A0GtNodzlodPN/D92dIJTENg2IhT3O9juMUqVUqmKa5AHDlCcsGom6UtNfz+iWtuut5dLs9Wp0OL169pj8Y0uv36Q9GBEFAEIZIoaHrikwmw0q5RLFQoF6rsb25QblUolpZRdO0W/EG9aaC00CTS0vy5vM5QRDS7fZ4dXjI/vMXfPPtM0ajS8bTKZ7nJ1tiHiFS91dKYmez2LZNrVLB9Tw2mw1sO4tlWSgpb8kDrgRQqXfygCs3jeZzBsMh7c45//mrX/P68IijkxP6/QFhFKV6EAM3RU4DBsMhSkpOTs9odTrU19Y4bbX55KOfU62sYlnWLQJYNDXebeUnkykHR0d8t/+C7/afc9HtMRxdMguCZGsA137caLbEcQLQ930uur1ki0iBaRq4nsfD3R2EEEvzhL8AIJcCYDqdcnra4tn333N4dMzUdQnCMBFFoaGERCmJ0ARCiESCUs+7blgcx0ynLicnZxxWq1imyc721uKaZUBQN3t776b+V6FMCA0hBUJIvJm/MF7XdZxigVqlwgePH+EUizjFIkIK4jiBdxUWhSaQUiKEQApJqZRcq9LP7lBT9KbozYIZQRiSz+dpNtax/5xNV0pjo7FOc73O7s42zfU6lmWh6wolJVJK9DQBi+M5UTRnNpsxn8/RNA3DMJjHc0aXl2SsDLqulgJCLSvkRfM5k+mUyXTK1HUp5vM82N6iXCqhVHKbnz15zKPdHX72ZA+lFEEYMp1O0ZXCsiyKxSK60pnP53ieS+f8An82A8D3vSRsBiHV1RVyto1hGHcHwHQ65dXBAYfHJwyHQx7sbLPRaPDFpx8zGA4JgpB//+rf0HWdznmX3//xT/T6fXqDAaaeJEEbzSafffIUO5vFdV1+9ZvfcnLWYjyeMI/n6EqnXC7x5b9+yoPtbbY2mu+sA0sDEAQB/cGQVqtNt9+n5DhUK6s82N1hPJ4wm/lkLIveYMD+85fsv3jJcDTicjxGV4qcbTNxPUolh1plFcdxAPA8n+PTM+IUgOt6tDfOKTsOm83G3QEwmwUMBgNOWy3a5xesrpRZr6/x+NFDoijC8zzCMOL45JTf/PfvOD49xfN8wjBECIGh61z0+uTtLP6DXeq1GoV8AdMwueh2ExFViiAIaLU7VFZXllIoLc8DwpDReEK3P+Ci2+X75y+RQtJYr5PP5chYFl9/+y0HR8ccHB3j+/5C9edRhB/HhFHEq4NDLMvi06dPqdeqDIbDxT3m8zlBGHI5HjO6vGQZhaJYZhQIw5DZbIbvz+gPBpy123S7PTzPR0rFzA/wff+G8Vfp0FXB5Hoenu8TRRGGYWCab4QuvrpPFBGF0VsSqX+WByxWKClzfd+n2+sjhGD/5StAo9lYJwqTUjiKordWjABBFDELAmZhgFISXek3+wMphGi+nD7BUgBogBQCQzcwTZMYcF2X84suf/j6G6QUlEsOq6tlVlfK5HM5pq67iPFvkihJMZfHKRTIZbMcHh7R6/cXkISmoYQgY1lkM9ZS2nXL2QKahkpjuZ3JoGkaURTh+z6d8wvanXPOu11s26ayukKjvoZlmsi06SGEwEj7AWu1KivlMgCD0YjhaHQj05RSkslYZDLWUgrXpXiASDM1p1CgXC4hNI0wFcZW55wXrw8oFgp89eXnPNzdYXQ5ZjyZ0h8MmLouUkpyts1ms8HH//Ih9bU1ZmHAyekZp2dtQEvLlQSUUyxScpxl1wLvVgPYdpa1tSpb/SaGoRNG0aIwOjw6Jp7HrK6UKZdK/Mcvv2KjUWc4vKQ/HGAaJvmcTa1WpV6rEQQB3+0/5/mrA87aHSDZArquKDkFGutrrNfX7hYApRT5fI7VlTKOU2Q+j5m6LmEYcjme0Gp3ePn6kDCM2NposlarUnIcam4F0zTIZrKslEtoQjCeTDg8OmEwHOJ6bvKHKollWayslCkVi+Ts7B0SQU1DSUnZcWg2Guw9eMD38QsmrgtxzGQywfd9fv3b/+Kw2eCi12PvwS6lksP2VgGlFLquY2cyHJ2c0O50+MPX39Dv9wmCAE3TyFgW5ZLDk0cPqVYr2LZ9t6pBIQR21matWuGLzz4BNFzPZzAcLnKE9vk5k+mUdqfD/377f+RyNqWiw5O9R1Qrq2ys13m2/4Jn3+1z1moRhEFaJSqajXUe7uzw2cdPWSmVkEtqiiwNAICuK+xslmZjnVbnnG6vhz/zFymv53lE6ftwNCJn26ysjNlsNvA8j8vxhJOTU05bLaauSxyziA4bjQZbmxtUKxUs07x7/QAAKZN9urWxwTyGfC6H63l0zi8YDIdEqTAGYchkOsWfzdIyuIBpGpyetfjzs2ccHB4xmwXJd4U8H+zt8dUXn7O7vZU0UO5iQ+S6HmQsi2Z9jaxlQRzz/NVrnr98xfHJadLkiGNytk29WuOjDz+gkM8xHk/4nz99Tee8SxBFrJbLPH70kI1mg6c//5DtrU2cYuG2ngssF4CUklwuh1KKx48eout60sgExpMpnu/jFAqs1apsb2xgGAaD4Yhur49lmZimkQje3iM2mg12d7ZxCnkMw7j7AK4g6EqhbJuHu7vUqlWe7O1xeHzM+cUFZ+0OlmnQbKzz0YcfMJlMieOYbDbDL778HMcpstlsUq/VyOVs8rncrT0iuxUA1zu2up7kB6ZpYGczbDYbXI7HCCEo5HM4xSKWaWEYBpZpksvZZDMZioUimYyVPCsUtzejcGsArneJDV1P+n6miRMWmaV9Pl3XyVgWUkoMQ8fOZjFNA6UUpmkifoDZBHXbN7he7SWGGmQzmRvfW6aJaRjk0uRG+wGHMtRiDvAW54D+0qC3Gaj9kyZRxOKByHs+CvPXASxmHu8tAO3N2Ou9BMDta8DdBiAE6OreTIW9ZQukcwH32gOEvMcAjEw6BX5fo4BhvvfzwH8HgHVvVz9JhaXiPh8//efoTwB+AnC/j/8HmcND6c0O7AAAAAAASUVORK5CYII="
+};
+
+
+/* ---------- top-bar menus (Cloaking, Panic key, Settings share these) ---------- */
 function closeMenus(except) {
-  document.querySelectorAll(".cloak-menu.open").forEach(m => { if (m !== except) m.classList.remove("open"); });
+  document.querySelectorAll(".cloak-menu.open").forEach(m => {
+    if (m !== except) { m.classList.remove("open"); m.dispatchEvent(new Event("menuclose")); }
+  });
   document.querySelectorAll(".tab").forEach(t => {
     const m = t.parentNode && t.parentNode.querySelector(".cloak-menu");
     t.setAttribute("aria-expanded", m && m.classList.contains("open") ? "true" : "false");
   });
 }
-const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : n > 1024 ? Math.round(n / 1024) + " KB" : n + " B";
+/* A top-bar tab with an app-style icon, plus the dropdown it opens */
+function makeTab(id, label, iconSrc, menu) {
+  const tab = h("button", { class: "tab", id, "aria-haspopup": "true", "aria-expanded": "false" },
+    h("span", { class: "ico" }, h("img", { src: iconSrc, alt: "" })),
+    h("span", { class: "tab-label", text: label }));
+  tab.onclick = e => {
+    e.stopPropagation();
+    const open = !menu.classList.contains("open");
+    closeMenus(menu);
+    FilesPanel.close();
+    menu.classList.toggle("open", open);
+    tab.setAttribute("aria-expanded", open ? "true" : "false");
+    menu.dispatchEvent(new Event(open ? "menuopen" : "menuclose"));
+  };
+  menu.addEventListener("click", e => e.stopPropagation());
+  return h("div", { class: "tabwrap" }, tab, menu);
+}
+
 
 /* ======================================================================
    Loading screen + Minesweeper
@@ -67,7 +122,7 @@ const Loader = (() => {
   const CSS = `
     .ms-overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 50; display: none;
       flex-direction: column; align-items: center; gap: 10px; padding: 16px 14px 12px; overflow: auto;
-      background: rgba(0, 0, 0, .9); color: var(--text); }
+      background: rgba(var(--bg-rgb), .92); color: var(--text); }
     .ms-title { font-size: 18px; font-weight: 700; text-align: center; line-height: 1.3; max-width: 560px; }
     .ms-ready { display: none; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
       padding: 8px 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-bg); font-size: 14px; }
@@ -106,7 +161,7 @@ const Loader = (() => {
     titleEl  = h("div", { class: "ms-title", text: TITLE_WAIT });
     readyBox = h("div", { class: "ms-ready" },
       h("span", { text: "The files list is ready." }),
-      h("button", { class: "tbtn ms-go", onclick: dismiss, text: "Go to files list" }));
+      h("button", { class: "tbtn ms-go", onclick: e => { e.stopPropagation(); dismiss(); }, text: "Go to files list" }));
     errBox   = h("div", { class: "ms-error" });
     const hint = h("div", { class: "ms-hint", text: "Click to dig. Right-click to flag a mine." });
     const wrap = h("div", { class: "ms-wrap" });
@@ -128,6 +183,7 @@ const Loader = (() => {
     dismissed = true;
     clearInterval(poll); clearTimeout(grace);
     if (overlay) overlay.style.display = "none";
+    FilesPanel.open();   // the list (or the error details) lives in the Files panel now
   }
 
   function check() {
@@ -161,7 +217,7 @@ const Loader = (() => {
       ...lines.map(t => h("div", { class: t.startsWith("$ ") ? "code" : "", text: t })),
       h("div", { class: "ms-actions" },
         h("button", { class: "tbtn", onclick: () => init(), text: "Retry" }),
-        h("button", { class: "tbtn", onclick: dismiss, text: "Show details" })));
+        h("button", { class: "tbtn", onclick: e => { e.stopPropagation(); dismiss(); }, text: "Show details" })));
     errBox.style.display = "block";
   }
 
@@ -171,6 +227,7 @@ const Loader = (() => {
 })();
 
 /* ---------- Minesweeper (embedded) ---------- */
+
 function createMinesweeper(parent) {
   const NS = SVGNS, W = 450, H0 = 56;
   const LV = { Easy: [10, 8, 10], Medium: [18, 14, 40], Hard: [24, 20, 99] };
@@ -337,15 +394,114 @@ function createMinesweeper(parent) {
   newGame();
 }
 
+
 /* ======================================================================
-   Binary rain background (green 1s and 0s)
+   Settings: theme, background, brightness, saved data
    ====================================================================== */
+const THEMES = {
+  matrix:  { name: "Matrix",  accent: "#00ff41", base: "#000000" },
+  ocean:   { name: "Ocean",   accent: "#38bdf8", base: "#030b14" },
+  violet:  { name: "Violet",  accent: "#b794ff", base: "#07040f" },
+  crimson: { name: "Crimson", accent: "#ff4d6d", base: "#0f0306" },
+  amber:   { name: "Amber",   accent: "#ffb000", base: "#0d0800" },
+  snow:    { name: "Snow",    accent: "#0969da", base: "#f6f8fa" }
+};
+const DEFAULTS = {
+  theme: "matrix", accent: "", base: "",
+  bg: "rain",            // "rain" | "color" | "image"
+  rainOver: false,       // binary rain on top of a colour / image background
+  rainSpeed: 1, bgFit: "cover", bgDim: 35, bgName: "",
+  brightness: 100, panelAlpha: 78,
+  isolate: true,         // keep each file's saved data separate
+  reopenTabs: false
+};
+const S = Object.assign({}, DEFAULTS, Store.get("settings", {}));
+if (!THEMES[S.theme]) S.theme = "matrix";
+S.rainSpeed = clamp(Number(S.rainSpeed) || 1, 0.3, 2.5);
+S.bgDim = clamp(Number(S.bgDim) || 0, 0, 85);
+S.brightness = clamp(Number(S.brightness) || 100, 40, 140);
+S.panelAlpha = clamp(Number(S.panelAlpha) || 78, 40, 100);
+const saveSettings = () => Store.set("settings", S);
+
+let Rain = null;                      // set when the rain canvas exists
+const Theme = { accent: "#00ff41", dark: true };
+
+function applyTheme() {
+  const p = THEMES[S.theme] || THEMES.matrix;
+  const accent = S.accent || p.accent, base = S.base || p.base;
+  const dark = lum(base) < 0.5;
+  const text = dark ? mix(accent, "#ffffff", 0.8) : "#1f2328";
+  const muted = mix(text, base, dark ? 0.42 : 0.4);
+  const border = mix(base, accent, dark ? 0.25 : 0.3);
+  const accentBg = mix(base, accent, 0.12);
+  const [br, bgc, bb] = hex2rgb(base), [ar, ag, ab] = hex2rgb(accent);
+  const r = document.documentElement.style;
+  r.setProperty("--bg", base);
+  r.setProperty("--bg-rgb", br + "," + bgc + "," + bb);
+  r.setProperty("--accent", accent);
+  r.setProperty("--accent-rgb", ar + "," + ag + "," + ab);
+  r.setProperty("--accent-bg", accentBg);
+  r.setProperty("--text", text);
+  r.setProperty("--muted", muted);
+  r.setProperty("--border", border);
+  r.setProperty("--danger", dark ? "#ff6b6b" : "#cf222e");
+  r.setProperty("--code-bg", "rgba(" + br + "," + bgc + "," + bb + ",.82)");
+  r.setProperty("--panel-a", String(S.panelAlpha / 100));
+  r.setProperty("--bf", S.brightness === 100 ? "none" : "brightness(" + (S.brightness / 100) + ")");
+  r.colorScheme = dark ? "dark" : "light";
+  Theme.accent = accent; Theme.dark = dark;
+  if (Rain) Rain.setColor(accent);
+}
+
+/* ---------- background (colour / image / rain) ---------- */
+let bgUrl = null;
+function applyBackground() {
+  const layer = $("bgLayer"), dim = $("bgDim"), rainEl = $("rain");
+  if (!layer) return;
+  const showImg = S.bg === "image" && !!bgUrl;
+  layer.style.display = showImg ? "block" : "none";
+  if (showImg) {
+    layer.style.backgroundImage = 'url("' + bgUrl + '")';
+    layer.style.backgroundSize = S.bgFit === "tile" ? "auto" : S.bgFit;
+    layer.style.backgroundRepeat = S.bgFit === "tile" ? "repeat" : "no-repeat";
+    layer.style.backgroundPosition = "center";
+  }
+  dim.style.display = showImg ? "block" : "none";
+  dim.style.opacity = String(S.bgDim / 100);
+  const rainOn = S.bg === "rain" || S.rainOver;
+  rainEl.style.display = rainOn ? "block" : "none";
+  if (Rain) { Rain.setEnabled(rainOn); Rain.setSpeed(S.rainSpeed); }
+}
+async function loadBgImage() {
+  try {
+    const b = await KV.get("bg");
+    if (b) { if (bgUrl) URL.revokeObjectURL(bgUrl); bgUrl = URL.createObjectURL(b); }
+  } catch (_) {}
+  applyBackground();
+}
+async function setBgImage(file) {
+  if (!file || !/^image\//.test(file.type)) return "Please choose an image file.";
+  if (file.size > 30 * 1024 * 1024) return "That image is over 30 MB.";
+  try { await KV.set("bg", file); } catch (e) { return "Couldn’t save it: " + e.message; }
+  S.bg = "image"; S.bgName = file.name; saveSettings();
+  await loadBgImage();
+  return "";
+}
+async function removeBgImage() {
+  try { await KV.del("bg"); } catch (_) {}
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  S.bgName = ""; if (S.bg === "image") S.bg = "rain";
+  saveSettings(); applyBackground();
+}
+
+/* ---------- binary rain ---------- */
 function startRain(canvas) {
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) return null;
   const FONT = 16;
   const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let w = 0, hgt = 0, cols = 0, drops = [], last = 0;
+  let color = "#00ff41", head = "#c9ffd4", speed = 1, enabled = true;
   const bit = () => (Math.random() < 0.5 ? "0" : "1");
 
   function resize() {
@@ -354,26 +510,26 @@ function startRain(canvas) {
     canvas.width = w; canvas.height = hgt;
     cols = Math.ceil(w / FONT);
     drops = Array.from({ length: cols }, () => Math.random() * -40);
-    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, hgt);
     ctx.font = FONT + "px ui-monospace, Menlo, Consolas, monospace";
-    if (still) drawStill();
+    if (still && enabled) drawStill();
   }
   function drawStill() {   // reduced-motion: one quiet frame instead of animation
-    ctx.fillStyle = "rgba(0,255,65,.16)";
+    ctx.clearRect(0, 0, w, hgt);
+    ctx.globalAlpha = 0.16; ctx.fillStyle = color;
     for (let i = 0; i < cols * 14; i++) ctx.fillText(bit(), Math.floor(Math.random() * cols) * FONT, Math.random() * hgt);
+    ctx.globalAlpha = 1;
   }
   function frame(t) {
     requestAnimationFrame(frame);
-    if (still || document.hidden || !w || t - last < 55) return;
+    if (!enabled || still || document.hidden || !w || t - last < 55 / speed) return;
     last = t;
-    ctx.fillStyle = "rgba(0,0,0,.085)";   // fades older digits into trails
+    ctx.globalCompositeOperation = "destination-out";   // fades older digits into trails, keeps the canvas see-through
+    ctx.fillStyle = "rgba(0,0,0,.085)";
     ctx.fillRect(0, 0, w, hgt);
+    ctx.globalCompositeOperation = "source-over";
     for (let i = 0; i < cols; i++) {
       const y = drops[i] * FONT;
-      if (y > 0) {
-        ctx.fillStyle = Math.random() < 0.08 ? "#c9ffd4" : "#00ff41";
-        ctx.fillText(bit(), i * FONT, y);
-      }
+      if (y > 0) { ctx.fillStyle = Math.random() < 0.08 ? head : color; ctx.fillText(bit(), i * FONT, y); }
       if (y > hgt && Math.random() > 0.975) drops[i] = 0;
       drops[i] += 1;
     }
@@ -381,7 +537,240 @@ function startRain(canvas) {
   if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas);
   window.addEventListener("resize", resize);
   requestAnimationFrame(() => { resize(); requestAnimationFrame(frame); });
+  return {
+    setColor(c) { color = c; head = mix(c, "#ffffff", 0.75); if (still && enabled && w) drawStill(); },
+    setSpeed(s) { speed = clamp(s, 0.2, 3); },
+    setEnabled(b) { enabled = !!b; if (!enabled) ctx.clearRect(0, 0, w, hgt); else if (still && w) drawStill(); }
+  };
 }
+
+/* ---------- saved data (the files’ own localStorage / IndexedDB) ---------- */
+const SAVE_PREFIX = "rv:";
+const savePrefix = () => SAVE_PREFIX + repo.user + "/" + repo.name + ":";
+const nsFor = path => savePrefix() + path + "::";
+
+const Persist = {
+  can: () => !!(navigator.storage && navigator.storage.persist),
+  async state() { try { return navigator.storage.persisted ? await navigator.storage.persisted() : false; } catch (_) { return false; } },
+  async request() { try { return navigator.storage.persist ? await navigator.storage.persist() : false; } catch (_) { return false; } },
+  async estimate() { try { return navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch (_) { return null; } }
+};
+
+async function readSaves() {
+  const map = new Map(), pre = savePrefix();
+  const entry = path => { let e = map.get(path); if (!e) { e = { path, keys: 0, bytes: 0, idb: [] }; map.set(path, e); } return e; };
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(pre)) continue;
+      const rest = k.slice(pre.length), j = rest.indexOf("::");
+      if (j < 0 || rest.slice(j + 2).includes("\u0001")) continue;   // skip internal bookkeeping keys
+      const e = entry(rest.slice(0, j));
+      e.keys++; e.bytes += k.length + (localStorage.getItem(k) || "").length;
+    }
+  } catch (_) {}
+  try {
+    if (indexedDB.databases) for (const d of await indexedDB.databases()) {
+      if (!d.name || !d.name.startsWith(pre)) continue;
+      const rest = d.name.slice(pre.length), j = rest.indexOf("::");
+      if (j > 0) entry(rest.slice(0, j)).idb.push(d.name);
+    }
+  } catch (_) {}
+  return map;
+}
+async function clearSaves(path) {
+  const ns = nsFor(path);
+  try {
+    const dead = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(ns)) dead.push(k); }
+    dead.forEach(k => localStorage.removeItem(k));
+  } catch (_) {}
+  try { if (indexedDB.databases) for (const d of await indexedDB.databases()) if (d.name && d.name.startsWith(ns)) indexedDB.deleteDatabase(d.name); } catch (_) {}
+}
+function download(name, blob) {
+  const a = h("a", { href: URL.createObjectURL(blob), download: name });
+  $("app").appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function exportSaves() {
+  const local = {};
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(SAVE_PREFIX)) local[k] = localStorage.getItem(k); } } catch (_) {}
+  const stamp = new Date().toISOString().slice(0, 10);
+  download("repo-viewer-saves-" + stamp + ".json", new Blob([JSON.stringify({ app: "repo-viewer", version: 3, local }, null, 1)], { type: "application/json" }));
+  return Object.keys(local).length;
+}
+async function importSaves(file) {
+  const data = JSON.parse(await file.text());
+  if (!data || data.app !== "repo-viewer" || typeof data.local !== "object") throw new Error("That isn’t a Repo Viewer backup file.");
+  let n = 0;
+  for (const [k, v] of Object.entries(data.local)) if (k.startsWith(SAVE_PREFIX) && typeof v === "string") { localStorage.setItem(k, v); n++; }
+  return n;
+}
+
+/* ---------- the Settings menu ---------- */
+const SettingsUI = (() => {
+  const sync = [];
+  const syncAll = () => sync.forEach(f => f());
+  let menu, saveBox, persistNote, bgNote, fileInput, importInput, saveNote;
+
+  const sec = (title, ...kids) => h("div", { class: "set-sec" }, h("div", { class: "set-title", text: title }), ...kids);
+  const row = (label, ...ctrl) => h("div", { class: "set-row" }, h("span", { class: "set-label", text: label }), ...ctrl);
+
+  function slider(label, key, min, max, step, fmt, onChange) {
+    const out = h("span", { class: "set-val" });
+    const inp = h("input", { type: "range", min: String(min), max: String(max), step: String(step), "aria-label": label });
+    inp.addEventListener("input", () => { S[key] = Number(inp.value); out.textContent = fmt(S[key]); saveSettings(); onChange(); });
+    sync.push(() => { inp.value = String(S[key]); out.textContent = fmt(S[key]); });
+    const r = row(label, inp, out);
+    return r;
+  }
+  function check(label, key, hint, onChange) {
+    const inp = h("input", { type: "checkbox" });
+    inp.addEventListener("change", () => { S[key] = inp.checked; saveSettings(); if (onChange) onChange(); });
+    sync.push(() => { inp.checked = !!S[key]; });
+    return h("label", { class: "cm-check" }, inp, h("span", {}, h("span", { text: label }), hint ? h("span", { class: "cm-hint-inline", text: hint }) : ""));
+  }
+
+  async function renderSaves() {
+    if (!saveBox) return;
+    const map = await readSaves();
+    const rows = [...map.values()].sort((a, b) => a.path.localeCompare(b.path));
+    if (!rows.length) { saveBox.replaceChildren(h("div", { class: "cm-hint", text: "No saved data from your files yet." })); return; }
+    saveBox.replaceChildren(...rows.map(e => {
+      const parts = [];
+      if (e.keys) parts.push(e.keys + " item" + (e.keys === 1 ? "" : "s") + ", " + fmtSize(e.bytes));
+      if (e.idb.length) parts.push(e.idb.length + " database" + (e.idb.length === 1 ? "" : "s"));
+      const clear = h("button", { class: "tbtn", text: "Clear" });
+      clear.onclick = async () => { await clearSaves(e.path); renderSaves(); };
+      return h("div", { class: "save-row" }, h("div", { class: "save-name", title: e.path, text: e.path }), h("div", { class: "save-info", text: parts.join(" · ") }), clear);
+    }));
+  }
+  async function renderPersist() {
+    if (!persistNote) return;
+    const ok = await Persist.state(), est = await Persist.estimate();
+    const use = est && est.usage != null ? "Using " + fmtSize(est.usage) + (est.quota ? " of " + fmtSize(est.quota) : "") + ". " : "";
+    persistNote.textContent = use + (Persist.can()
+      ? (ok ? "Your browser has promised not to clear this site’s data on its own." : "Your browser may clear this site’s data if it runs low on space.")
+      : "This browser can’t protect saved data from being cleared.");
+  }
+
+  function mount(topbar) {
+    /* theme */
+    const swatches = Object.keys(THEMES).map(id => {
+      const t = THEMES[id];
+      const b = h("button", { class: "swatch", type: "button", "data-theme": id, title: t.name },
+        h("span", { class: "sw-dot", style: "background:" + t.accent + ";box-shadow:0 0 0 2px " + t.base + ",0 0 0 3px " + mix(t.base, t.accent, 0.35) }),
+        h("span", { text: t.name }));
+      b.onclick = () => { S.theme = id; S.accent = ""; S.base = ""; saveSettings(); applyTheme(); syncAll(); };
+      return b;
+    });
+    const accentIn = h("input", { type: "color", class: "set-color", "aria-label": "Accent colour" });
+    const baseIn = h("input", { type: "color", class: "set-color", "aria-label": "Base colour" });
+    accentIn.addEventListener("input", () => { S.accent = accentIn.value; saveSettings(); applyTheme(); });
+    baseIn.addEventListener("input", () => { S.base = baseIn.value; saveSettings(); applyTheme(); });
+    sync.push(() => {
+      const p = THEMES[S.theme];
+      accentIn.value = S.accent || p.accent; baseIn.value = S.base || p.base;
+      swatches.forEach(b => { const on = b.getAttribute("data-theme") === S.theme && !S.accent && !S.base; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
+    });
+    const themeSec = sec("Theme",
+      h("div", { class: "swatches" }, ...swatches),
+      row("Accent colour", accentIn), row("Base colour", baseIn));
+
+    /* background */
+    const segs = [["rain", "Binary rain"], ["color", "Plain colour"], ["image", "My image"]].map(([id, label]) => {
+      const b = h("button", { class: "seg", type: "button", "data-bg": id, text: label });
+      b.onclick = () => { S.bg = id; saveSettings(); applyBackground(); syncAll(); };
+      return b;
+    });
+    fileInput = h("input", { type: "file", accept: "image/*", style: "display:none" });
+    const upBtn = h("button", { class: "tbtn", text: "Upload image…" });
+    const rmBtn = h("button", { class: "tbtn", text: "Remove" });
+    bgNote = h("div", { class: "cm-note" });
+    upBtn.onclick = () => fileInput.click();
+    rmBtn.onclick = async () => { await removeBgImage(); syncAll(); };
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files && fileInput.files[0]; fileInput.value = "";
+      const err = await setBgImage(f);
+      bgNote.className = "cm-note" + (err ? " err" : ""); bgNote.textContent = err;
+      syncAll();
+    });
+    const fitSel = h("select", { class: "set-select", "aria-label": "Image fit" },
+      h("option", { value: "cover", text: "Fill the screen" }), h("option", { value: "contain", text: "Fit inside" }), h("option", { value: "tile", text: "Tile" }));
+    fitSel.addEventListener("change", () => { S.bgFit = fitSel.value; saveSettings(); applyBackground(); });
+    const imgGroup = h("div", { class: "set-group" },
+      h("div", { class: "pk-row" }, upBtn, rmBtn), bgNote,
+      row("Image fit", fitSel),
+      slider("Darken image", "bgDim", 0, 85, 5, v => v + "%", applyBackground));
+    const overRow = check("Show binary rain on top", "rainOver", "", applyBackground);
+    const speedRow = slider("Rain speed", "rainSpeed", 0.3, 2.5, 0.1, v => v.toFixed(1) + "×", applyBackground);
+    sync.push(() => {
+      segs.forEach(b => { const on = b.getAttribute("data-bg") === S.bg; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
+      imgGroup.style.display = S.bg === "image" ? "" : "none";
+      overRow.style.display = S.bg === "rain" ? "none" : "";
+      speedRow.style.display = (S.bg === "rain" || S.rainOver) ? "" : "none";
+      fitSel.value = S.bgFit;
+      rmBtn.style.display = bgUrl ? "" : "none";
+      if (!bgNote.textContent || !bgNote.classList.contains("err")) bgNote.textContent = bgUrl ? (S.bgName ? "Using: " + S.bgName : "Using your image.") : "No image uploaded yet.";
+    });
+    const bgSec = sec("Background", h("div", { class: "seg-row" }, ...segs), imgGroup, overRow, speedRow);
+
+    /* display */
+    const dispSec = sec("Display",
+      slider("Brightness", "brightness", 40, 140, 5, v => v + "%", applyTheme),
+      slider("Panel see-through", "panelAlpha", 40, 100, 5, v => (100 - v) + "%", applyTheme));
+
+    /* saved data */
+    persistNote = h("div", { class: "cm-hint" });
+    const persistBtn = h("button", { class: "tbtn", text: "Protect my data" });
+    persistBtn.onclick = async () => { await Persist.request(); renderPersist(); };
+    saveBox = h("div", { class: "save-list" });
+    importInput = h("input", { type: "file", accept: "application/json,.json", style: "display:none" });
+    saveNote = h("div", { class: "cm-note" });
+    const exp = h("button", { class: "tbtn", text: "Back up…" });
+    const imp = h("button", { class: "tbtn", text: "Restore…" });
+    exp.onclick = () => { const n = exportSaves(); saveNote.className = "cm-note"; saveNote.textContent = "Backed up " + n + " saved item" + (n === 1 ? "" : "s") + ". Databases (IndexedDB) aren’t included in backups."; };
+    imp.onclick = () => importInput.click();
+    importInput.addEventListener("change", async () => {
+      const f = importInput.files && importInput.files[0]; importInput.value = "";
+      if (!f) return;
+      try { const n = await importSaves(f); saveNote.className = "cm-note"; saveNote.textContent = "Restored " + n + " saved item" + (n === 1 ? "" : "s") + "."; renderSaves(); }
+      catch (e) { saveNote.className = "cm-note err"; saveNote.textContent = e.message; }
+    });
+    const dataSec = sec("Saved data",
+      h("div", { class: "cm-hint", text: "Anything a file saves (game progress and so on) stays in this browser after you close the tab." }),
+      persistNote,
+      h("div", { class: "pk-row" }, persistBtn, exp, imp),
+      saveNote,
+      check("Keep each file’s saved data separate", "isolate",
+        "Stops two games overwriting each other’s saves. Saves made before v3 are copied over the first time a game asks for them. Applies the next time a file is opened.", null),
+      saveBox, importInput);
+
+    /* session + reset */
+    const resetBtn = h("button", { class: "tbtn", text: "Reset all settings" });
+    resetBtn.onclick = async () => {
+      Object.assign(S, DEFAULTS); saveSettings();
+      try { await KV.del("bg"); } catch (_) {}
+      if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+      applyTheme(); applyBackground(); syncAll();
+    };
+    const sessSec = sec("Session",
+      check("Reopen my tabs next time", "reopenTabs", "", null),
+      h("div", { class: "pk-row" }, resetBtn));
+
+    menu = h("div", { class: "cloak-menu wide scroll", id: "settingsMenu", role: "dialog", "aria-label": "Settings" },
+      h("div", { class: "cm-desc", text: "Settings" }),
+      themeSec, bgSec, dispSec, dataSec, sessSec,
+      h("div", { class: "cm-hint ver-line", text: "Viewer " + VERSION_NOTE }), fileInput);
+    menu.addEventListener("menuopen", () => { syncAll(); renderSaves(); renderPersist(); });
+
+    topbar.querySelector(".spacer").before(makeTab("settingsTab", "Settings", ICONS.gear, menu));
+    syncAll();
+  }
+
+  return { mount, syncAll };
+})();
+
 
 /* ======================================================================
    Cloaking: about:blank / Blob URL / data:text
@@ -393,7 +782,7 @@ const Cloak = (() => {
   const TYPES = {
     about: { label: "about:blank", text: "Opens the viewer inside an about:blank page, so the address bar reads about:blank. It opens in a new tab and replaces this one." },
     blob:  { label: "Blob URL",    text: "Switches this tab to a blob: address that your browser generates on the fly." },
-    data:  { label: "data:text",   text: "Switches this tab to a data:text/html address. Most browsers block this, so you may need to paste the address in yourself." }
+    data:  { label: "data:text",   text: "Switches this tab to a data:text/html address. Most browsers block this, so you may need to paste the address in yourself. Games can’t keep their saved data in this mode." }
   };
   const esc = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -412,13 +801,29 @@ const Cloak = (() => {
   }
 
   const active = detect();
-  let menu, tabBtn, titleInput, iconInput, noteEl, optBtns = [];
+  let menu, titleInput, iconInput, noteEl, optBtns = [];
 
   const frameSrc = key => { const u = new URL(location.href); u.searchParams.set("cloak", key); return u.href; };
-  /* Favicon must be a full http(s) address or a data:image URL. "" = none, null = invalid */
+  /* Built-in favicon presets. Click one in the menu, or type "built-in: New Tab" in the favicon box. */
+  const PRESET_PREFIX = "built-in: ";
+  const PRESETS = {
+    "New Tab": {
+      title: "New Tab",   // used only when the title box is empty
+      icon: ICONS.newtab
+    }
+  };
+  const presetToken = name => PRESET_PREFIX + name;
+
+  /* Favicon must be a full http(s) address, a data:image URL, or a built-in preset.
+     "" = none, null = invalid */
   function cleanIcon(v) {
     v = String(v || "").trim();
     if (!v) return "";
+    if (v.toLowerCase().startsWith(PRESET_PREFIX)) {
+      const want = v.slice(PRESET_PREFIX.length).trim().toLowerCase();
+      const hit = Object.keys(PRESETS).find(k => k.toLowerCase() === want);
+      return hit ? PRESETS[hit].icon : null;
+    }
     if (/^https?:\/\/\S+$/i.test(v) || /^data:image\/[a-z0-9.+-]+[;,]/i.test(v)) return v;
     return null;
   }
@@ -519,19 +924,7 @@ const Cloak = (() => {
     else openData(pageHtml(src, title, icon));
   }
 
-  const isOpen = () => menu.classList.contains("open");
-  function close() { menu.classList.remove("open"); tabBtn.setAttribute("aria-expanded", "false"); }
-  function toggle() {
-    const open = !isOpen();
-    closeMenus(menu);
-    menu.classList.toggle("open", open);
-    tabBtn.setAttribute("aria-expanded", open ? "true" : "false");
-  }
-
   function mount(topbar) {
-    tabBtn = h("button", { class: "tab", id: "cloakTab", "aria-haspopup": "true", "aria-expanded": "false", text: "Cloaking" });
-    tabBtn.onclick = e => { e.stopPropagation(); toggle(); };
-
     const status = h("div", { class: "cloak-status", role: "status" },
       h("span", { class: "dot" + (active ? " on" : "") }),
       h("span", { text: active ? "Cloaking active" : "Cloaking inactive" }));
@@ -546,7 +939,33 @@ const Cloak = (() => {
     iconInput.value = saved.icon || "";
     const persist = () => Store.set("cloak", { title: titleInput.value, icon: iconInput.value });
     titleInput.addEventListener("input", persist);
-    iconInput.addEventListener("input", persist);
+
+    const isPresetOn = name => iconInput.value.trim().toLowerCase() === presetToken(name).toLowerCase();
+    const presetBtns = Object.keys(PRESETS).map(name => {
+      const b = h("button", { class: "cm-preset", type: "button", "data-preset": name },
+        h("img", { src: PRESETS[name].icon, alt: "", width: "16", height: "16" }),
+        h("span", { text: name }));
+      b.onclick = () => {
+        const p = PRESETS[name];
+        if (isPresetOn(name)) {                                   // second click turns it off again
+          iconInput.value = "";
+          if (titleInput.value.trim() === p.title) titleInput.value = "";
+        } else {
+          iconInput.value = presetToken(name);
+          if (!titleInput.value.trim()) titleInput.value = p.title;   // never overwrite a title you typed
+        }
+        persist(); syncPresets();
+      };
+      return b;
+    });
+    const syncPresets = () => presetBtns.forEach(b => {
+      const on = isPresetOn(b.getAttribute("data-preset"));
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    iconInput.addEventListener("input", () => { persist(); syncPresets(); });
+    syncPresets();
+    const presetRow = h("div", { class: "cm-presets" }, h("span", { text: "Favicon presets" }), ...presetBtns);
     noteEl = h("div", { class: "cm-note" });
     optBtns = Object.keys(TYPES).map(key => {
       const b = h("button", { class: "cm-opt", "data-type": key },
@@ -561,16 +980,13 @@ const Cloak = (() => {
     }
 
     menu = h("div", { class: "cloak-menu", id: "cloakMenu", role: "dialog", "aria-label": "Cloaking" },
-      h("div", { class: "cm-desc", text: "Select Cloaking" }), titleInput, iconInput, ...optBtns, noteEl);
-    menu.addEventListener("click", e => e.stopPropagation());
-
-    topbar.append(h("div", { class: "tabwrap" }, tabBtn, menu), h("div", { class: "spacer" }), status);
-    document.addEventListener("click", close);
-    document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+      h("div", { class: "cm-desc", text: "Select Cloaking" }), titleInput, iconInput, presetRow, ...optBtns, noteEl);
+    topbar.append(makeTab("cloakTab", "Cloaking", ICONS.cloak, menu), h("div", { class: "spacer" }), status);
   }
 
   return { mount };
 })();
+
 
 /* ======================================================================
    Panic key
@@ -615,10 +1031,10 @@ const Panic = (() => {
     stopCapture();
     overlay.style.display = "block";
     document.documentElement.style.background = "#fff";
-    ["topbar", "body"].forEach(id => { const el = $(id); if (el) el.setAttribute("inert", ""); });
+    const stg = $("stage"); if (stg) stg.setAttribute("inert", "");
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (_) {}
     try { document.querySelectorAll("video, audio").forEach(m => m.pause()); } catch (_) {}
-    if (cfg.closeFile) closeFile();
+    if (cfg.closeFile) closeAllTabs();
     try { overlay.focus(); } catch (_) {}
     if (persist) setFlag(true);
   }
@@ -627,7 +1043,7 @@ const Panic = (() => {
     on = false; buffer = [];
     overlay.style.display = "none";
     document.documentElement.style.background = "";
-    ["topbar", "body"].forEach(id => { const el = $(id); if (el) el.removeAttribute("inert"); });
+    const stg = $("stage"); if (stg) stg.removeAttribute("inert");
     setFlag(false);
   }
 
@@ -696,7 +1112,6 @@ const Panic = (() => {
     overlay = h("div", { id: "panicOverlay", tabindex: "-1", "aria-hidden": "true" });
     $("app").appendChild(overlay);
 
-    const tab = h("button", { class: "tab", id: "panicTab", "aria-haspopup": "true", "aria-expanded": "false", text: "Panic key" });
     keyBtn = h("button", { class: "cm-keybtn" });
     recBtn = h("button", { class: "tbtn" });
     const clearKey = h("button", { class: "tbtn", text: "Clear" });
@@ -721,22 +1136,12 @@ const Panic = (() => {
       chips,
       h("div", { class: "pk-row" }, recBtn, clearSteps),
       h("label", { class: "cm-check", for: "panicClose" }, check,
-        h("span", { text: "Close the open file when panic is pressed (stops its sound)" })),
+        h("span", { text: "Close all open tabs when panic is pressed (stops their sound)" })),
       noteEl,
       h("div", { class: "cm-hint", text: "Plain letters typed into a text box won’t trigger the panic key." }));
-    menu.addEventListener("click", e => e.stopPropagation());
+    menu.addEventListener("menuclose", () => stopCapture());
 
-    tab.onclick = e => {
-      e.stopPropagation();
-      const open = !menu.classList.contains("open");
-      closeMenus(menu);
-      menu.classList.toggle("open", open);
-      tab.setAttribute("aria-expanded", open ? "true" : "false");
-      if (!open) stopCapture();
-    };
-    document.addEventListener("click", () => { if (menu.classList.contains("open")) { menu.classList.remove("open"); tab.setAttribute("aria-expanded", "false"); stopCapture(); } });
-
-    topbar.querySelector(".spacer").before(h("div", { class: "tabwrap" }, tab, menu));
+    topbar.querySelector(".spacer").before(makeTab("panicTab", "Panic key", ICONS.key, menu));
     document.addEventListener("keydown", onKey, true);   // capture phase: runs before everything else
     render();
 
@@ -749,34 +1154,6 @@ const Panic = (() => {
 })();
 
 /* Compare the version in style.css with this file's. Retries because the stylesheet can still be loading. */
-function checkVersions(stamp, tries) {
-  const css = getComputedStyle(document.documentElement).getPropertyValue("--ver").replace(/["']/g, "").trim();
-  if (css === VERSION) return;
-  if (!css && tries < 4) { setTimeout(() => checkVersions(stamp, tries + 1), 1200); return; }
-  stamp.classList.add("bad");
-  stamp.textContent = css
-    ? "style.css is " + css + " but viewer.js is " + VERSION + ". Upload both files again."
-    : "style.css didn’t load or is out of date. Upload the newest style.css.";
-}
-
-/* ---------- Page chrome: rain canvas + top bar, wrapped around the existing layout ---------- */
-function buildChrome() {
-  const appEl = $("app"), sidebar = $("sidebar"), main = $("main");
-  const canvas = h("canvas", { id: "rain", "aria-hidden": "true" });
-  const topbar = h("div", { class: "topbar", id: "topbar" });
-  const body = h("div", { class: "body", id: "body" });
-  body.append(sidebar, main);
-  const stamp = h("div", { class: "ver", id: "verStamp", text: "Viewer " + VERSION_NOTE });
-  sidebar.append(stamp);
-  appEl.replaceChildren(canvas, topbar, body);
-  try { console.info("Repo viewer " + VERSION_NOTE); } catch (_) {}
-  checkVersions(stamp, 0);
-  const rawLink = $("rawLink");
-  if (rawLink) rawLink.before(h("a", { class: "tbtn", id: "liveLink", style: "display:none", target: "_blank", rel: "noopener", text: "Open page" }));
-  Cloak.mount(topbar);
-  Panic.mount(topbar);
-  startRain(canvas);
-}
 
 /* ======================================================================
    Repo viewer
@@ -963,6 +1340,7 @@ async function loadFileList() {
   throw err;
 }
 
+
 function icon(path) {
   const e = ext(path);
   if (IMG.includes(e)) return "🖼️";
@@ -993,7 +1371,7 @@ function renderList(filter = "") {
       lastDir = dir;
     }
     nodes.push(h("button", {
-      class: "file-btn" + (file.path === currentPath ? " active" : ""),
+      class: "file-btn" + (activeTab && activeTab.path === file.path ? " active" : "") + (tabForPath(file.path) ? " open" : ""),
       "data-path": file.path,
       title: file.path + (file.size ? " · " + fmtSize(file.size) : ""),
       onclick: () => openFile(file.path)
@@ -1002,91 +1380,510 @@ function renderList(filter = "") {
   list.replaceChildren(...nodes);
 }
 
-/* Used by the panic key: closes the open file (this also stops any sound it was playing) */
-function closeFile() {
-  token++;                                   // cancel any file that is still loading
-  currentPath = null;
-  document.querySelectorAll(".file-btn.active").forEach(b => b.classList.remove("active"));
-  $("title").textContent = "Select a file";
-  ["rawLink", "liveLink", "toggleBtn"].forEach(id => { const el = $(id); if (el) el.style.display = "none"; });
-  if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
-  setContent(msg("Pick a file from the list to view it."));
-  try { history.replaceState(null, "", location.pathname + location.search); } catch (_) {}
+
+/* ======================================================================
+   Open files = tabs. Each tab keeps its own page alive while you switch.
+   ====================================================================== */
+const tabs = [];
+let activeTab = null, tabSeq = 0;
+const tabForPath = p => tabs.find(t => t.path === p);
+
+function openFile(path) {
+  FilesPanel.close();
+  let t = tabForPath(path);
+  if (!t) t = createTab(path);
+  activateTab(t);
+  saveSession();
+  return t;
+}
+function createTab(path) {
+  const t = { id: ++tabSeq, path, ext: ext(path), el: h("div", { class: "tabview" }), text: "", showSource: false, canToggle: false, blobUrl: null, closed: false, cleanup: null };
+  t.el.style.display = "none";
+  t.el.replaceChildren(msg("Loading…"));
+  $("view").appendChild(t.el);
+  tabs.push(t);
+  loadTab(t);
+  renderTaskbar();
+  return t;
+}
+function pauseMedia(t) { try { t.el.querySelectorAll("video, audio").forEach(m => m.pause()); } catch (_) {} }
+function activateTab(t) {
+  const prev = activeTab;
+  if (prev && prev !== t) { prev.el.style.display = "none"; pauseMedia(prev); }
+  activeTab = t;
+  t.el.style.display = "block";
+  const desk = $("desk"); if (desk) desk.style.display = "none";
+  syncToolbar(); markFiles(); renderTaskbar();
+  try { history.replaceState(null, "", "#" + encodeURIComponent(t.path)); } catch (_) {}
+}
+function closeTab(t) {
+  if (t.closed) return;
+  t.closed = true;
+  const i = tabs.indexOf(t);
+  if (t.blobUrl) { URL.revokeObjectURL(t.blobUrl); t.blobUrl = null; }
+  if (t.cleanup) { try { t.cleanup(); } catch (_) {} }
+  t.el.remove();
+  tabs.splice(i, 1);
+  if (activeTab === t) {
+    activeTab = null;
+    const next = tabs[i] || tabs[i - 1];
+    if (next) activateTab(next);
+    else {
+      const d = $("desk"); if (d) d.style.display = "";
+      syncToolbar();
+      try { history.replaceState(null, "", location.pathname + location.search); } catch (_) {}
+    }
+  }
+  renderTaskbar(); markFiles(); saveSession();
+}
+/* Used by the panic key: closes every tab (this also stops any sound they were playing) */
+function closeAllTabs() { [...tabs].forEach(closeTab); }
+
+function syncToolbar() {
+  const t = activeTab;
+  const raw = $("rawLink"), live = $("liveLink"), tog = $("toggleBtn"), title = $("title");
+  if (!title) return;
+  if (!t) { title.textContent = "No file open"; raw.style.display = live.style.display = tog.style.display = "none"; return; }
+  title.textContent = t.path;
+  raw.setAttribute("href", fileUrl(t.path)); raw.style.display = "";
+  const showLive = repo.big && ["html", "htm"].includes(t.ext);
+  live.style.display = showLive ? "" : "none";
+  if (showLive) live.setAttribute("href", liveRoot() + encPath(t.path));
+  if (t.canToggle) {
+    tog.style.display = "";
+    tog.textContent = t.showSource ? "Show rendered" : "Show source";
+    tog.onclick = () => { t.showSource = !t.showSource; drawTab(t); syncToolbar(); };
+  } else tog.style.display = "none";
+}
+function markFiles() {
+  document.querySelectorAll("#fileList .file-btn").forEach(b => {
+    const p = b.getAttribute("data-path");
+    b.classList.toggle("active", !!activeTab && activeTab.path === p);
+    b.classList.toggle("open", !!tabForPath(p));
+  });
+}
+function renderTaskbar() {
+  const box = $("tasks");
+  if (!box) return;
+  box.replaceChildren(...tabs.map(t => {
+    const x = h("button", { class: "task-x", title: "Close tab", "aria-label": "Close " + t.path, text: "✕" });
+    x.onclick = e => { e.stopPropagation(); closeTab(t); };
+    const b = h("div", { class: "task" + (t === activeTab ? " active" : ""), role: "tab", tabindex: "0", title: t.path, "aria-selected": t === activeTab ? "true" : "false" },
+      h("span", { class: "task-ico", text: icon(t.path) }), h("span", { class: "task-name", text: t.path.split("/").pop() }), x);
+    b.onclick = e => { e.stopPropagation(); activateTab(t); };
+    b.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activateTab(t); } };
+    b.onauxclick = e => { if (e.button === 1) { e.preventDefault(); closeTab(t); } };
+    return b;
+  }));
+  const act = box.querySelector(".task.active");
+  if (act) {   // keep the active tab in view without scrolling the page
+    if (act.offsetLeft < box.scrollLeft) box.scrollLeft = act.offsetLeft - 4;
+    else if (act.offsetLeft + act.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = act.offsetLeft + act.offsetWidth - box.clientWidth + 4;
+  }
+}
+function saveSession() {
+  if (!S.reopenTabs) return;
+  Store.set("session", { paths: tabs.map(t => t.path), active: activeTab ? activeTab.path : "" });
+}
+function restoreSession(initial) {
+  if (!S.reopenTabs) return;
+  const ses = Store.get("session", null);
+  if (!ses || !Array.isArray(ses.paths)) return;
+  ses.paths.filter(p => files.some(f => f.path === p)).forEach(p => { if (!tabForPath(p)) createTab(p); });
+  const a = tabForPath(initial) || tabForPath(ses.active) || tabs[0];
+  if (a) activateTab(a);
 }
 
-async function openFile(path) {
-  const my = ++token;
-  currentPath = path;
-  showSource = false;
-  try { history.replaceState(null, "", "#" + encodeURIComponent(path)); } catch (_) {}
-  document.querySelectorAll(".file-btn").forEach(b =>
-    b.classList.toggle("active", b.getAttribute("data-path") === path));
-
-  const url = fileUrl(path), e = ext(path);
+/* ---------- loading what a tab shows ---------- */
+async function loadTab(t) {
+  const path = t.path, e = t.ext, url = fileUrl(path);
   const info = files.find(f => f.path === path);
-  $("title").textContent = path;
-  const raw = $("rawLink"); raw.setAttribute("href", url); raw.style.display = "";
-  const live = $("liveLink");
-  if (live) {
-    const showLive = repo.big && ["html","htm"].includes(e);
-    live.style.display = showLive ? "" : "none";
-    if (showLive) live.setAttribute("href", liveRoot() + encPath(path));
-  }
-  $("toggleBtn").style.display = "none";
-  setContent(msg("Loading…"));
-
+  const put = (...nodes) => { if (!t.closed) t.el.replaceChildren(...nodes); };
   try {
-    if (IMG.includes(e))   { setContent(media("img", path)); return; }
-    if (VIDEO.includes(e)) { setContent(media("video", path)); return; }
-    if (AUDIO.includes(e)) { setContent(media("audio", path)); return; }
-
+    if (IMG.includes(e))   { put(media("img", path)); return; }
+    if (VIDEO.includes(e)) { put(mountVideo(t)); return; }
+    if (AUDIO.includes(e)) { put(media("audio", path)); return; }
     if (BINARY.includes(e)) {
-      setContent(h("div", { class: "msg" },
-        h("div", { text: "This file type can’t be previewed" + (info ? " (" + fmtSize(info.size) + ")" : "") + "." }),
+      put(h("div", { class: "msg" },
+        h("div", { text: "This file type can’t be previewed" + (info && info.size ? " (" + fmtSize(info.size) + ")" : "") + "." }),
         h("p", {}, h("a", { class: "tbtn", href: url, target: "_blank", rel: "noopener", text: "Open / download" }))));
       return;
     }
-
     const res = await fetchFile(path);
     const buf = await res.arrayBuffer();
-    if (my !== token) return;   // a newer click took over
-
+    if (t.closed) return;
     if (e === "pdf") {
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-      blobUrl = URL.createObjectURL(new Blob([buf], { type: "application/pdf" }));
-      setContent(h("iframe", { src: blobUrl, allow: "fullscreen" }));
+      t.blobUrl = URL.createObjectURL(new Blob([buf], { type: "application/pdf" }));
+      put(h("iframe", { src: t.blobUrl, allow: "fullscreen" }));
       return;
     }
-
     const probe = new Uint8Array(buf, 0, Math.min(buf.byteLength, 8000));
     if (probe.includes(0)) {
-      setContent(h("div", { class: "msg" },
-        h("div", { text: "This looks like a binary file." }),
+      put(h("div", { class: "msg" }, h("div", { text: "This looks like a binary file." }),
         h("p", {}, h("a", { class: "tbtn", href: url, target: "_blank", rel: "noopener", text: "Open / download" }))));
       return;
     }
-
-    currentText = new TextDecoder("utf-8").decode(buf);
-    let truncated = false;
-    if (currentText.length > MAX_TEXT) { currentText = currentText.slice(0, MAX_TEXT); truncated = true; }
-    if (truncated) currentText += "\n\n… (file truncated — use “Open raw” to see the rest)";
-
-    const isHtml = ["html","htm"].includes(e), isMd = ["md","markdown"].includes(e);
-    if (isHtml || isMd) {
-      const t = $("toggleBtn");
-      t.style.display = "";
-      t.onclick = () => { showSource = !showSource; draw(e, url); };
-    }
-    draw(e, url);
+    let text = new TextDecoder("utf-8").decode(buf);
+    if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + "\n\n… (file truncated — use “Open raw” to see the rest)";
+    t.text = text;
+    t.canToggle = ["html", "htm"].includes(e) || (["md", "markdown"].includes(e) && !!window.marked);
+    drawTab(t);
+    if (t === activeTab) syncToolbar();
   } catch (err) {
-    if (my !== token) return;
-    setContent(h("div", { class: "msg error" },
+    put(h("div", { class: "msg error" },
       h("div", { text: "Couldn’t load “" + path + "”: " + err.message }),
       h("p", {}, h("a", { class: "tbtn", href: url, target: "_blank", rel: "noopener", text: "Try opening raw" }))));
   }
 }
 
-/* Make links inside rendered HTML/Markdown open other repo files in the viewer */
+/* put a snippet at the top of an HTML document without pushing it into quirks mode */
+function injectHead(text, snippet) {
+  let m;
+  if ((m = /<head(?:\s[^>]*)?>/i.exec(text))) return text.slice(0, m.index + m[0].length) + snippet + text.slice(m.index + m[0].length);
+  if ((m = /<html(?:\s[^>]*)?>/i.exec(text))) return text.slice(0, m.index + m[0].length) + "<head>" + snippet + "</head>" + text.slice(m.index + m[0].length);
+  if ((m = /<!doctype[^>]*>/i.exec(text))) return text.slice(0, m.index + m[0].length) + snippet + text.slice(m.index + m[0].length);
+  return snippet + text;
+}
+
+/* Runs inside each opened page BEFORE its own scripts. It gives the page its own private slice of
+   localStorage / IndexedDB (named after the file), so two files can’t overwrite each other’s saves.
+   Everything is still stored permanently in the browser, so it is there next time you come back. */
+function SAVE_SHIM(NS) {
+  try {
+    var ls = window.localStorage;
+    var CLR = NS + "\u0001cleared";
+    var tomb = function (k) { return NS + "\u0001x:" + k; };
+    var own = function () {
+      var out = [];
+      for (var i = 0; i < ls.length; i++) {
+        var n = ls.key(i);
+        if (n && n.indexOf(NS) === 0 && n.indexOf("\u0001", NS.length) === -1) out.push(n.slice(NS.length));
+      }
+      return out;
+    };
+    var api = {
+      getItem: function (k) {
+        k = String(k);
+        var v = ls.getItem(NS + k);
+        if (v !== null) return v;
+        // saves made before the per-file split: copy over the first time the page asks for them
+        if (ls.getItem(CLR) === null && ls.getItem(tomb(k)) === null && !/^(rv:|repo-viewer:)/.test(k)) {
+          var old = ls.getItem(k);
+          if (old !== null) { try { ls.setItem(NS + k, old); } catch (e) {} return old; }
+        }
+        return null;
+      },
+      setItem: function (k, v) { k = String(k); ls.setItem(NS + k, String(v)); ls.removeItem(tomb(k)); },
+      removeItem: function (k) { k = String(k); ls.removeItem(NS + k); ls.setItem(tomb(k), "1"); },
+      clear: function () { own().forEach(function (k) { ls.removeItem(NS + k); }); ls.setItem(CLR, "1"); },
+      key: function (i) { var o = own(); return i >= 0 && i < o.length ? o[i] : null; }
+    };
+    var proxy = new Proxy(api, {
+      get: function (t, p) {
+        if (p === "length") return own().length;
+        if (typeof p === "symbol") return undefined;
+        if (p in t) return t[p];
+        var v = api.getItem(p);
+        return v === null ? undefined : v;
+      },
+      set: function (t, p, v) { if (typeof p === "symbol") return false; api.setItem(p, v); return true; },
+      has: function (t, p) { return (p in t) || (typeof p === "string" && api.getItem(p) !== null); },
+      deleteProperty: function (t, p) { if (typeof p === "string") api.removeItem(p); return true; },
+      ownKeys: function () { return own(); },
+      getOwnPropertyDescriptor: function (t, p) {
+        if (typeof p !== "string" || p in t) return undefined;
+        var v = api.getItem(p);
+        return v === null ? undefined : { value: v, writable: true, enumerable: true, configurable: true };
+      }
+    });
+    Object.defineProperty(window, "localStorage", { configurable: true, get: function () { return proxy; } });
+  } catch (e) {}
+  try {
+    var idb = window.indexedDB;
+    if (idb && idb.open) {
+      var wrapped = {
+        open: function (n, v) { return v === undefined ? idb.open(NS + n) : idb.open(NS + n, v); },
+        deleteDatabase: function (n) { return idb.deleteDatabase(NS + n); },
+        cmp: function (a, b) { return idb.cmp(a, b); },
+        databases: function () {
+          return idb.databases ? idb.databases().then(function (l) {
+            return l.filter(function (d) { return d.name && d.name.indexOf(NS) === 0; })
+              .map(function (d) { return { name: d.name.slice(NS.length), version: d.version }; });
+          }) : Promise.resolve([]);
+        }
+      };
+      Object.defineProperty(window, "indexedDB", { configurable: true, get: function () { return wrapped; } });
+    }
+  } catch (e) {}
+}
+const shimTag = path => "<script>(" + SAVE_SHIM.toString() + ")(" + JSON.stringify(nsFor(path)).replace(/</g, "\\u003c") + ");<\/script>";
+
+function mdStyle() {
+  const cs = getComputedStyle(document.documentElement), g = n => cs.getPropertyValue(n).trim();
+  return 'body{max-width:860px;margin:0 auto;padding:24px;line-height:1.6;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:' + g("--text") + ";background:" + g("--bg") + "}" +
+    "pre{background:" + g("--accent-bg") + ";padding:12px;border-radius:6px;overflow:auto}code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:90%}" +
+    "img{max-width:100%}table{border-collapse:collapse}th,td{border:1px solid " + g("--border") + ";padding:6px 12px}a{color:" + g("--accent") + "}" +
+    "blockquote{margin:0;padding-left:1em;border-left:4px solid " + g("--border") + ";color:" + g("--muted") + "}";
+}
+
+function drawTab(t) {
+  const e = t.ext, isHtml = ["html", "htm"].includes(e), isMd = ["md", "markdown"].includes(e);
+  const dir = t.path.includes("/") ? t.path.slice(0, t.path.lastIndexOf("/")) : "";
+  const base = liveRoot() + (dir ? encPath(dir) + "/" : "");
+  const put = (...n) => { if (!t.closed) t.el.replaceChildren(...n); };
+  if (!t.showSource && isHtml) {
+    const doc = injectHead(t.text, '<base href="' + base + '">' + (S.isolate ? shimTag(t.path) : ""));
+    const f = h("iframe", {
+      sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-modals",
+      allow: "fullscreen", allowfullscreen: "allowfullscreen", srcdoc: doc
+    });
+    hookLinks(f, base);
+    put(f);
+  } else if (!t.showSource && isMd && window.marked) {
+    const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"/><base href="' + base + '"/><style>' + mdStyle() + "</style></head><body>" + window.marked.parse(t.text) + "</body></html>";
+    const f = h("iframe", { sandbox: "allow-same-origin allow-popups", srcdoc: doc });
+    hookLinks(f, base);
+    put(f);
+  } else {
+    put(h("pre", { text: t.text }));
+  }
+}
+
+/* ======================================================================
+   Video editor: cut parts out of the timeline, crop the picture, save a new file
+   ====================================================================== */
+function mountVideo(t) {
+  const path = t.path;
+  const st = { cuts: [], crop: { l: 0, t: 0, r: 0, b: 0 }, skip: true, dur: 0, busy: false, cancel: false, cors: true };
+  const video = h("video", { playsinline: "", preload: "metadata", crossorigin: "anonymous" });
+
+  /* try jsDelivr, then raw.githubusercontent.com (both allow editing); last resort: plain playback */
+  let stage = 0;
+  const srcs = [() => ({ u: fileUrl(path), cors: true }), () => ({ u: rawUrl(path), cors: true }), () => ({ u: fileUrl(path), cors: false })];
+  function trySrc() {
+    const s = srcs[stage]();
+    st.cors = s.cors;
+    if (!s.cors) video.removeAttribute("crossorigin");
+    video.setAttribute("src", s.u);
+  }
+  video.addEventListener("error", () => {
+    if (++stage < srcs.length) trySrc();
+    else wrap.replaceChildren(msg("Couldn’t play this video.", true));
+  });
+
+  const fmt = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
+  const parse = s => { s = String(s).trim(); if (!s) return NaN; const p = s.split(":").map(Number); return p.some(isNaN) ? NaN : p.reduce((a, v) => a * 60 + v, 0); };
+  const keptSegs = () => {
+    const out = []; let p = 0;
+    for (const c of st.cuts) { if (c.s > p + 0.01) out.push({ s: p, e: c.s }); p = Math.max(p, c.e); }
+    if (st.dur - p > 0.01) out.push({ s: p, e: st.dur });
+    return out;
+  };
+
+  /* picture area (crop preview) */
+  const stageEl = h("div", { class: "v-stage" }, video);
+  const stageWrap = h("div", { class: "v-stagewrap" }, stageEl);
+  function fit() {
+    const c = st.crop, w = 100 - c.l - c.r, hh = 100 - c.t - c.b;
+    const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+    const aspect = (vw * w) / (vh * hh);
+    const maxW = Math.max(60, stageWrap.clientWidth - 16), maxH = Math.max(60, stageWrap.clientHeight - 16);
+    let sw = maxW, sh = sw / aspect;
+    if (sh > maxH) { sh = maxH; sw = sh * aspect; }
+    stageEl.style.width = Math.floor(sw) + "px"; stageEl.style.height = Math.floor(sh) + "px";
+    video.style.width = (10000 / w) + "%"; video.style.height = (10000 / hh) + "%";
+    video.style.left = (-c.l / w * 100) + "%"; video.style.top = (-c.t / hh * 100) + "%";
+  }
+
+  /* transport */
+  const playBtn = h("button", { class: "tbtn", text: "Play" });
+  const timeEl = h("span", { class: "v-time", text: "0:00.0 / 0:00.0" });
+  const vol = h("input", { type: "range", min: "0", max: "1", step: "0.05", "aria-label": "Volume", class: "v-vol" });
+  vol.value = "1";
+  vol.addEventListener("input", () => { video.volume = Number(vol.value); });
+  playBtn.onclick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+  const tl = h("div", { class: "v-tl", tabindex: "0", role: "slider", "aria-label": "Timeline" });
+  const head = h("div", { class: "v-head" });
+  tl.append(head);
+  function seekFromEvent(ev) { const r = tl.getBoundingClientRect(); if (st.dur) video.currentTime = clamp((ev.clientX - r.left) / r.width, 0, 1) * st.dur; }
+  tl.addEventListener("pointerdown", ev => {
+    seekFromEvent(ev);
+    const move = e2 => seekFromEvent(e2), up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  });
+  tl.addEventListener("keydown", e => { if (e.key === "ArrowRight") video.currentTime += 1; if (e.key === "ArrowLeft") video.currentTime -= 1; });
+  function updateHead() {
+    if (st.dur) head.style.left = (video.currentTime / st.dur * 100) + "%";
+    timeEl.textContent = fmt(video.currentTime) + " / " + fmt(st.dur);
+  }
+  let raf = 0;
+  function loop() {
+    raf = 0;
+    if (video.paused || video.ended) { updateHead(); return; }
+    if (st.skip) {   // jump over anything you have cut out
+      const c = st.cuts.find(c => video.currentTime >= c.s && video.currentTime < c.e - 0.03);
+      if (c) { if (c.e >= st.dur - 0.05) { video.pause(); video.currentTime = Math.max(0, c.s); } else video.currentTime = c.e; }
+    }
+    updateHead();
+    raf = requestAnimationFrame(loop);
+  }
+  video.addEventListener("play", () => { playBtn.textContent = "Pause"; if (!raf) raf = requestAnimationFrame(loop); });
+  video.addEventListener("pause", () => { playBtn.textContent = "Play"; updateHead(); });
+  video.addEventListener("ended", () => { playBtn.textContent = "Play"; updateHead(); });
+  video.addEventListener("seeked", updateHead);
+  video.addEventListener("timeupdate", updateHead);
+  video.addEventListener("loadedmetadata", () => { st.dur = video.duration || 0; fit(); drawCuts(); updateHead(); });
+
+  /* cutting */
+  const startIn = h("input", { class: "cm-input v-in", type: "text", placeholder: "Start, e.g. 0:12.5", "aria-label": "Cut start" });
+  const endIn = h("input", { class: "cm-input v-in", type: "text", placeholder: "End, e.g. 0:20", "aria-label": "Cut end" });
+  const startNow = h("button", { class: "tbtn", text: "Now", title: "Use the current time" });
+  const endNow = h("button", { class: "tbtn", text: "Now", title: "Use the current time" });
+  startNow.onclick = () => { startIn.value = fmt(video.currentTime); };
+  endNow.onclick = () => { endIn.value = fmt(video.currentTime); };
+  const cutBtn = h("button", { class: "tbtn primary", text: "Cut out this part" });
+  const cutList = h("div", { class: "pk-chips" });
+  const summary = h("div", { class: "cm-hint v-sum" });
+  const cutNote = h("div", { class: "cm-note" });
+  const say = (el, text, err) => { el.className = "cm-note" + (err ? " err" : ""); el.textContent = text || ""; };
+  function normalize() {
+    st.cuts.sort((a, b) => a.s - b.s);
+    const out = [];
+    for (const c of st.cuts) { const l = out[out.length - 1]; if (l && c.s <= l.e + 0.001) l.e = Math.max(l.e, c.e); else out.push({ s: c.s, e: c.e }); }
+    st.cuts = out;
+  }
+  function drawCuts() {
+    tl.querySelectorAll(".v-cut").forEach(e => e.remove());
+    if (st.dur) st.cuts.forEach(c => tl.insertBefore(h("div", { class: "v-cut", style: "left:" + (c.s / st.dur * 100) + "%;width:" + ((c.e - c.s) / st.dur * 100) + "%" }), head));
+    cutList.replaceChildren(...(st.cuts.length ? st.cuts.map((c, i) => {
+      const x = h("button", { class: "chip x", title: "Put this part back", text: fmt(c.s) + " – " + fmt(c.e) + "  ✕" });
+      x.onclick = () => { st.cuts.splice(i, 1); drawCuts(); };
+      return x;
+    }) : [h("span", { class: "chip empty", text: "Nothing cut out yet" })]));
+    const keep = keptSegs().reduce((a, s) => a + (s.e - s.s), 0);
+    summary.textContent = st.dur ? "Keeping " + fmt(keep) + " of " + fmt(st.dur) + (st.cuts.length ? " (" + st.cuts.length + " part" + (st.cuts.length === 1 ? "" : "s") + " cut out)" : "") : "";
+  }
+  cutBtn.onclick = () => {
+    let s = parse(startIn.value), e = parse(endIn.value);
+    if (isNaN(s) || isNaN(e)) { say(cutNote, "Enter a start and an end time, like 0:12.5", true); return; }
+    if (e < s) [s, e] = [e, s];
+    s = clamp(s, 0, st.dur); e = clamp(e, 0, st.dur);
+    if (e - s < 0.1) { say(cutNote, "That part is too short to cut.", true); return; }
+    st.cuts.push({ s, e }); normalize(); drawCuts();
+    startIn.value = endIn.value = ""; say(cutNote, "");
+  };
+  const skipIn = h("input", { type: "checkbox" }); skipIn.checked = true;
+  skipIn.addEventListener("change", () => { st.skip = skipIn.checked; });
+
+  /* cropping */
+  const cropIns = {};
+  const cropRow = h("div", { class: "v-crop" }, ...[["l", "Left"], ["t", "Top"], ["r", "Right"], ["b", "Bottom"]].map(([k, label]) => {
+    const inp = h("input", { class: "cm-input v-num", type: "number", min: "0", max: "45", step: "1", "aria-label": "Crop " + label.toLowerCase() + " percent" });
+    inp.value = "0"; cropIns[k] = inp;
+    inp.addEventListener("input", () => {
+      st.crop[k] = clamp(Math.round(Number(inp.value) || 0), 0, 45);
+      if (st.crop.l + st.crop.r > 90) st.crop[k] = 90 - (k === "l" ? st.crop.r : st.crop.l);
+      if (st.crop.t + st.crop.b > 90) st.crop[k] = 90 - (k === "t" ? st.crop.b : st.crop.t);
+      fit();
+    });
+    return h("label", { class: "v-cl" }, h("span", { text: label + " %" }), inp);
+  }));
+  const resetCrop = h("button", { class: "tbtn", text: "Reset crop" });
+  resetCrop.onclick = () => { st.crop = { l: 0, t: 0, r: 0, b: 0 }; Object.values(cropIns).forEach(i => { i.value = "0"; }); fit(); };
+
+  /* save the edited video: plays the kept parts and records them (takes as long as the result is long) */
+  const exportBtn = h("button", { class: "tbtn primary", text: "Save edited video" });
+  const cancelBtn = h("button", { class: "tbtn", text: "Cancel", style: "display:none" });
+  const prog = h("progress", { max: "100", value: "0", style: "display:none" });
+  const exNote = h("div", { class: "cm-note" });
+  cancelBtn.onclick = () => { st.cancel = true; };
+  const seekTo = sec => new Promise(res => {
+    if (Math.abs(video.currentTime - sec) < 0.01) return res();
+    video.addEventListener("seeked", () => res(), { once: true });
+    video.currentTime = sec;
+  });
+  exportBtn.onclick = async () => {
+    if (st.busy) return;
+    const segs = keptSegs();
+    if (!segs.length) { say(exNote, "Everything is cut out, so there is nothing to save.", true); return; }
+    if (!st.cors) { say(exNote, "This host doesn’t allow the video to be edited in the browser.", true); return; }
+    if (!window.MediaRecorder || !video.captureStream) { say(exNote, "This browser can’t save edited videos.", true); return; }
+    st.busy = true; st.cancel = false; exportBtn.disabled = true; cancelBtn.style.display = ""; prog.style.display = ""; prog.value = 0;
+    const wasSkip = st.skip; st.skip = false; video.pause();
+    const c = st.crop, vw = video.videoWidth, vh = video.videoHeight;
+    const sx = Math.round(vw * c.l / 100), sy = Math.round(vh * c.t / 100);
+    const sw = Math.max(2, Math.round(vw * (100 - c.l - c.r) / 100)), sh = Math.max(2, Math.round(vh * (100 - c.t - c.b) / 100));
+    const cv = document.createElementNS(XHTML, "canvas");
+    cv.width = sw - (sw % 2); cv.height = sh - (sh % 2);
+    const ctx = cv.getContext("2d"), chunks = [];
+    let rec = null;
+    try {
+      const out = cv.captureStream(30);
+      video.captureStream().getAudioTracks().forEach(tr => out.addTrack(tr));
+      const mime = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find(m => MediaRecorder.isTypeSupported(m)) || "";
+      rec = new MediaRecorder(out, mime ? { mimeType: mime, videoBitsPerSecond: 5000000 } : {});
+      rec.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+      const stopped = new Promise(r => { rec.onstop = r; });
+      rec.start(250);
+      const total = segs.reduce((a, s) => a + (s.e - s.s), 0);
+      let done = 0;
+      for (const seg of segs) {
+        if (st.cancel) break;
+        say(exNote, "Recording… keep this tab open.");
+        await seekTo(seg.s);
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+        await video.play();
+        await new Promise(resolve => {
+          const step = () => {
+            if (st.cancel || video.paused || video.ended || video.currentTime >= seg.e - 0.02) return resolve();
+            ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+            prog.value = (done + (video.currentTime - seg.s)) / total * 100;
+            requestAnimationFrame(step);
+          };
+          step();
+        });
+        video.pause(); done += seg.e - seg.s;
+      }
+      rec.stop(); await stopped;
+      if (st.cancel) say(exNote, "Cancelled.");
+      else {
+        const name = path.split("/").pop().replace(/\.[^.]+$/, "") + "-edited.webm";
+        download(name, new Blob(chunks, { type: (rec.mimeType || "video/webm").split(";")[0] }));
+        say(exNote, "Saved " + name + " to your downloads.");
+      }
+    } catch (e) {
+      say(exNote, "Couldn’t save the video: " + e.message, true);
+      try { if (rec && rec.state !== "inactive") rec.stop(); } catch (_) {}
+    } finally {
+      st.busy = false; st.skip = wasSkip; exportBtn.disabled = false; cancelBtn.style.display = "none"; prog.style.display = "none";
+    }
+  };
+
+  const panels = h("div", { class: "v-panels" },
+    h("div", { class: "v-panel" },
+      h("div", { class: "set-title", text: "Cut parts out" }),
+      h("div", { class: "pk-row" }, startIn, startNow), h("div", { class: "pk-row" }, endIn, endNow),
+      h("div", { class: "pk-row" }, cutBtn), cutNote, cutList, summary,
+      h("label", { class: "cm-check" }, skipIn, h("span", { text: "Skip the cut parts when playing" }))),
+    h("div", { class: "v-panel" },
+      h("div", { class: "set-title", text: "Crop the picture" }), cropRow, h("div", { class: "pk-row" }, resetCrop),
+      h("div", { class: "set-title v-gap", text: "Save" }),
+      h("div", { class: "cm-hint", text: "Saves a .webm with your cuts and crop applied. It plays through in real time, so it takes as long as the result." }),
+      h("div", { class: "pk-row" }, exportBtn, cancelBtn), prog, exNote));
+
+  const wrap = h("div", { class: "vedit" },
+    stageWrap,
+    h("div", { class: "v-bar" }, playBtn, timeEl, h("span", { class: "spacer" }), h("span", { class: "v-vl", text: "Volume" }), vol),
+    tl, panels);
+  const ro = window.ResizeObserver ? new ResizeObserver(fit) : null;
+  if (ro) ro.observe(stageWrap);
+  t.cleanup = () => { cancelAnimationFrame(raf); if (ro) ro.disconnect(); try { video.pause(); video.removeAttribute("src"); video.load(); } catch (_) {} };
+  trySrc();
+  drawCuts();
+  return wrap;
+}
+
+
 function hookLinks(iframe, base) {
   iframe.addEventListener("load", () => {
     let doc;
@@ -1116,42 +1913,7 @@ function hookLinks(iframe, base) {
   });
 }
 
-const MD_STYLE = `
-  body{max-width:860px;margin:0 auto;padding:24px;line-height:1.6;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#cdf5d3;background:#000}
-  pre{background:#07130a;padding:12px;border-radius:6px;overflow:auto}
-  code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:90%}
-  img{max-width:100%} table{border-collapse:collapse}
-  th,td{border:1px solid #123d1b;padding:6px 12px} a{color:#00ff41}
-  blockquote{margin:0;padding-left:1em;border-left:4px solid #123d1b;color:#6ea77a}`;
 
-function draw(e, url) {
-  const isHtml = ["html","htm"].includes(e), isMd = ["md","markdown"].includes(e);
-  $("toggleBtn").textContent = showSource ? "Show rendered" : "Show source";
-  const dir = currentPath.includes("/") ? currentPath.slice(0, currentPath.lastIndexOf("/")) : "";
-  const base = liveRoot() + (dir ? encPath(dir) + "/" : "");
-
-  if (!showSource && isHtml) {
-    const doc = /<head[^>]*>/i.test(currentText)
-      ? currentText.replace(/<head[^>]*>/i, m => m + '<base href="' + base + '">')
-      : '<base href="' + base + '">' + currentText;
-    const f = h("iframe", {
-      sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-modals",
-      allow: "fullscreen", allowfullscreen: "allowfullscreen", srcdoc: doc
-    });
-    hookLinks(f, base);
-    setContent(f);
-  } else if (!showSource && isMd && window.marked) {
-    const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"/><base href="' + base +
-      '"/><style>' + MD_STYLE + '</style></head><body>' + window.marked.parse(currentText) + '</body></html>';
-    const f = h("iframe", { sandbox: "allow-same-origin allow-popups", srcdoc: doc });
-    hookLinks(f, base);
-    setContent(f);
-  } else {
-    setContent(h("pre", { text: currentText }));
-  }
-}
-
-/* ---------- Fullscreen ---------- */
 const app = () => $("app");
 function updateFsBtn() {
   const on = !!document.fullscreenElement || app().classList.contains("focus");
@@ -1169,6 +1931,111 @@ async function toggleFs() {
   }
   updateFsBtn();
 }
+
+
+/* ======================================================================
+   Layout: top bar (Cloaking · Panic key · Settings), window area, bottom taskbar (Files + open tabs)
+   ====================================================================== */
+const FilesPanel = {
+  open() {
+    const p = $("sidebar"), b = $("filesBtn");
+    if (!p) return;
+    closeMenus();
+    p.classList.add("open"); b.classList.add("on"); b.setAttribute("aria-expanded", "true");
+    if (!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)) { const s = $("search"); if (s) s.focus(); }
+  },
+  close() {
+    const p = $("sidebar"), b = $("filesBtn");
+    if (!p || !p.classList.contains("open")) return;
+    p.classList.remove("open"); b.classList.remove("on"); b.setAttribute("aria-expanded", "false");
+  },
+  toggle() { const p = $("sidebar"); if (p && p.classList.contains("open")) this.close(); else this.open(); }
+};
+
+/* Compare the version in style.css with this file's. Retries because the stylesheet can still be loading. */
+function checkVersions(stamp, tries) {
+  const css = getComputedStyle(document.documentElement).getPropertyValue("--ver").replace(/["']/g, "").trim();
+  if (css === VERSION) return;
+  if (!css && tries < 4) { setTimeout(() => checkVersions(stamp, tries + 1), 1200); return; }
+  stamp.classList.add("bad");
+  stamp.textContent = css
+    ? "style.css is " + css + " but viewer.js is " + VERSION + ". Upload both files again."
+    : "style.css didn’t load or is out of date. Upload the newest style.css.";
+}
+
+function buildUI() {
+  const appEl = $("app");
+  appEl.replaceChildren();   // build everything here, so an older index.svg can’t get in the way
+
+  const bgLayer = h("div", { id: "bgLayer" });
+  const bgDim = h("div", { id: "bgDim" });
+  const canvas = h("canvas", { id: "rain", "aria-hidden": "true" });
+  const topbar = h("div", { class: "topbar", id: "topbar" });
+
+  /* the window that shows the active tab */
+  const toolbar = h("div", { id: "toolbar" },
+    h("div", { id: "title", text: "No file open" }),
+    h("button", { class: "tbtn", id: "toggleBtn", style: "display:none" }),
+    h("a", { class: "tbtn", id: "liveLink", style: "display:none", target: "_blank", rel: "noopener", text: "Open page" }),
+    h("a", { class: "tbtn", id: "rawLink", style: "display:none", target: "_blank", rel: "noopener", text: "Open raw" }),
+    h("button", { class: "tbtn", id: "fsBtn", title: "Fullscreen (F)", text: "⛶ Fullscreen" }));
+  const desk = h("div", { id: "desk", class: "desk" },
+    h("span", { class: "ico big" }, h("img", { src: ICONS.file, alt: "" })),
+    h("div", { class: "desk-title", text: "Nothing open" }),
+    h("div", { class: "desk-text", text: "Open Files from the bar at the bottom, then pick as many files as you like. Each one gets its own tab down there." }),
+    h("button", { class: "tbtn", id: "deskBtn", text: "Open Files" }));
+  const view = h("div", { id: "view" }, desk);
+  const content = h("div", { id: "content" }, view, h("button", { class: "exit-fs", id: "exitFs", text: "✕ Exit fullscreen" }));
+  const main = h("main", { id: "main" }, toolbar, content);
+
+  /* the Files panel (keeps the ids the list code uses) */
+  const panel = h("aside", { id: "sidebar", class: "files-panel", "aria-label": "Files" },
+    h("header", {}, h("div", { id: "repoName", text: "Loading…" }), h("div", { id: "repoMeta" }),
+      h("input", { id: "search", type: "search", placeholder: "Filter files…", autocomplete: "off" })),
+    h("div", { id: "fileList" }, msg("Loading files…")),
+    h("div", { class: "ver", id: "verStamp", text: "Viewer " + VERSION_NOTE }));
+  const body = h("div", { class: "body", id: "body" }, main, panel);
+
+  /* the bottom bar */
+  const filesBtn = h("button", { class: "task-files", id: "filesBtn", "aria-haspopup": "true", "aria-expanded": "false" },
+    h("span", { class: "ico" }, h("img", { src: ICONS.file, alt: "" })), h("span", { class: "task-files-label", text: "Files" }));
+  const tasks = h("div", { id: "tasks", class: "tasks", role: "tablist" });
+  const taskbar = h("div", { class: "taskbar", id: "taskbar" }, filesBtn, tasks);
+
+  appEl.append(h("div", { class: "stage", id: "stage" }, bgLayer, bgDim, canvas, topbar, body, taskbar));
+
+  Rain = startRain(canvas);
+  Cloak.mount(topbar);       // creates the spacer + status box
+  Panic.mount(topbar);       // these two slot in before the spacer, in order
+  SettingsUI.mount(topbar);
+
+  /* wiring */
+  filesBtn.onclick = e => { e.stopPropagation(); FilesPanel.toggle(); };
+  $("deskBtn").onclick = e => { e.stopPropagation(); FilesPanel.open(); };
+  panel.addEventListener("click", e => e.stopPropagation());
+  $("search").addEventListener("input", e => renderList(e.target.value));
+  $("fsBtn").addEventListener("click", toggleFs);
+  $("exitFs").addEventListener("click", toggleFs);
+  document.addEventListener("click", () => { closeMenus(); FilesPanel.close(); });
+  document.addEventListener("fullscreenchange", updateFsBtn);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") { closeMenus(); FilesPanel.close(); }
+    if (Loader.isOpen()) return;   // don't trigger viewer shortcuts while the game is up
+    const tag = ((e.target && e.target.localName) || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "f" || e.key === "F") toggleFs();
+    if (e.key === "Escape" && app().classList.contains("focus")) { app().classList.remove("focus"); updateFsBtn(); }
+  });
+
+  applyTheme();
+  applyBackground();
+  loadBgImage();
+  checkVersions($("verStamp"), 0);
+  try { console.info("Repo viewer " + VERSION_NOTE); } catch (_) {}
+  /* ask the browser to keep this site's saved data (games' progress etc.) on the first click */
+  document.addEventListener("pointerdown", () => { Persist.request(); }, { once: true });
+}
+
 
 async function init() {
   loadDone = false;
@@ -1201,6 +2068,7 @@ async function init() {
     loadDone = true;
     Loader.check();   // confirms the buttons are on the sidebar, then offers "Go to files list"
     const initial = decodeURIComponent(location.hash.slice(1));
+    restoreSession(initial);
     if (initial && files.some(f => f.path === initial)) openFile(initial);
   } catch (err) {
     status("failed");
@@ -1215,19 +2083,8 @@ async function init() {
   }
 }
 
-$("search").addEventListener("input", e => renderList(e.target.value));
-$("fsBtn").addEventListener("click", toggleFs);
-$("exitFs").addEventListener("click", toggleFs);
-$("sideBtn").addEventListener("click", () => app().classList.toggle("collapsed"));
-document.addEventListener("fullscreenchange", updateFsBtn);
-document.addEventListener("keydown", e => {
-  if (Loader.isOpen()) return;   // don't trigger viewer shortcuts while the game is up
-  const tag = ((e.target && e.target.localName) || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === "f" || e.key === "F") toggleFs();
-  if (e.key === "Escape" && app().classList.contains("focus")) { app().classList.remove("focus"); updateFsBtn(); }
-});
+
 window.addEventListener("error", e => status("Script error: " + e.message));
 window.addEventListener("unhandledrejection", e => status("Error: " + (e.reason && e.reason.message || e.reason)));
-buildChrome();
+buildUI();
 init();
